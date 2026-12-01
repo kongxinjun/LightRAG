@@ -77,7 +77,7 @@ async def make_rag(profile: str, workdir: str, workspace: str, llm=None, **extra
             return self.e.decode(t)
 
     llm = llm or FakeLLM()
-    rag = LightRAG(
+    kwargs = dict(
         working_dir=workdir,
         workspace=workspace,
         llm_model_func=llm,
@@ -89,8 +89,9 @@ async def make_rag(profile: str, workdir: str, workspace: str, llm=None, **extra
         max_parallel_insert=2,
         vector_db_storage_cls_kwargs={"cosine_better_than_threshold": 0.0},
         **PROFILES[profile],
-        **extra,
     )
+    kwargs.update(extra)
+    rag = LightRAG(**kwargs)
     await rag.initialize_storages()
     return rag, llm
 
