@@ -97,3 +97,23 @@ rename/merge moved, at move time.
 
 Violations that come from the known relation-VDB-id collision (`A~BC` vs
 `AB~C`) are expected and are already covered upstream by open PRs.
+
+## Round 3 additions (`hunt/round3`)
+
+| Command | What it does |
+|---|---|
+| `pytest hunt/test_chunker_props.py` | Fixed-token windows (tail rebalance) on tiktoken, generic and char tokenizers: cover, fit, progress, no lost text. |
+| `pytest hunt/test_pchunker_props.py` | Paragraph-semantic chunker over random blocks.jsonl (tables, anchors, levels): hard cap, no lost words. |
+| `pytest hunt/test_query_fuzz.py` | QueryParam fuzz (modes, budgets, rerank, user prompt): rendered prompt within max_total_tokens, dense live references. |
+| `pytest hunt/test_normalize_props.py` | normalize_entity_name idempotence (it is not: `'"Apple"'` -> `"Apple"` -> `Apple`). |
+| `python -m hunt.ws_isolation --profile P --pair w,w_1` | Two workspaces (prefix names, default workspace) on one backend: every write and a full clear in A leaves B unchanged. |
+| `python -m hunt.export_diff --profile P` | iter_labels / iter_edges / export_graph (jsonl, csv, graphml) vs get_all_* with hostile names. |
+| `python -m hunt.docstatus_page --profile P` | doc_status pagination with timestamp ties, filters, sort fields. |
+| `python -m hunt.scale --profile P --docs N` | Large synthetic vocabulary, Zipf hubs: insert / query / delete wall time. |
+| `python -m hunt.leak` | tracemalloc over repeated queries and insert/delete cycles. |
+| `hunt/upgrade_old.py` + `python -m hunt.upgrade_new` | Data written by an old release (separate venv), opened and operated on by this checkout. |
+| `python -m hunt.real_e2e` | Real LLM (keys read at runtime from ~/.config/lightrag/ark.env): deletion rebuild vs fresh insert from the same cache. |
+
+New profile `opensearch` (service in the compose file). Probes:
+`probe_neo_search_real.py`, `probe_nfd_filename.py`, `probe_name_fixpoint.py`,
+`probe_mongo_upgrade.py`, `probe_html_escape_upgrade.py`.
