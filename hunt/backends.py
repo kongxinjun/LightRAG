@@ -24,6 +24,11 @@ DOCKER_ENV = {
     "QDRANT_URL": "http://localhost:16333",
     "MILVUS_URI": "http://localhost:19531",
     "MILVUS_DB_NAME": "default",
+    "OPENSEARCH_HOSTS": "localhost:19200",
+    "OPENSEARCH_USER": "admin",
+    "OPENSEARCH_PASSWORD": "Hunt_Pass_2026!x",
+    "OPENSEARCH_USE_SSL": "true",
+    "OPENSEARCH_VERIFY_CERTS": "false",
 }
 
 PROFILES: dict[str, dict[str, str]] = {
@@ -68,6 +73,12 @@ PROFILES: dict[str, dict[str, str]] = {
         vector_storage="MilvusVectorDBStorage",
         graph_storage="NetworkXStorage",
         doc_status_storage="JsonDocStatusStorage",
+    ),
+    "opensearch": dict(
+        kv_storage="OpenSearchKVStorage",
+        vector_storage="OpenSearchVectorDBStorage",
+        graph_storage="OpenSearchGraphStorage",
+        doc_status_storage="OpenSearchDocStatusStorage",
     ),
     "memgraph": dict(
         kv_storage="JsonKVStorage",

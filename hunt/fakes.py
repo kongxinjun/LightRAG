@@ -49,7 +49,7 @@ VOCAB: list[str] = [
 ]
 
 SENTENCE_SPLIT = re.compile(r"(?<=[.!?。！？])\s*")
-INPUT_RE = re.compile(r"---Input Text---\n```\n(.*?)\n```", re.S)
+INPUT_RE = re.compile(r"(?:---Input Text---|<Input Text>)\n```\n(.*?)\n```", re.S)
 QUERY_RE = re.compile(r"User Query:\s*(.*?)\n\n---Output---", re.S)
 DESC_NAME_RE = re.compile(r"^(Entity|Relation) Name: (.*)$", re.M)
 DESC_LIST_RE = re.compile(r"Description List:\n\n```\n(.*?)\n```", re.S)

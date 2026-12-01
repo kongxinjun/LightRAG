@@ -54,7 +54,10 @@ async def one(profile, seed):
 
     async def op(i):
         await asyncio.sleep(rnd.random() * 0.05)
-        kind = rnd.choice(["insert", "insert", "delete", "rename", "merge", "edit", "delete_entity"])
+        kinds = ["insert", "insert", "delete", "rename", "merge", "edit", "delete_entity"]
+        if os.environ.get("HUNT_RACE_NO_MOVE"):
+            kinds = ["insert", "insert", "delete", "delete", "edit", "delete_entity"]
+        kind = rnd.choice(kinds)
         try:
             if kind == "insert":
                 d = f"n{seed}_{i}"
