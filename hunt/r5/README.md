@@ -23,3 +23,9 @@ Example:
     .venv/bin/python hunt/r5/lrserver.py start --name m1 --port 19651 --fake-port 18950 --coverage
     HUNT_BASE=http://127.0.0.1:19651 HUNT_INPUT_DIR=/tmp/lightrag-r5/m1/inputs \
         .venv/bin/python -m pytest hunt/r5/api_model.py -q -p no:cacheprovider -o addopts=""
+
+`probes/`: one-off reproductions from round 5 (`repro_nan2.py`: a NaN embedding
+ranked first for every query on NanoVectorDB; `repro_timeout_leak.py`: a failed
+document's chunk published by a sibling's flush; `kill_delete.py`: SIGKILL during
+a deletion, then re-issue it; `page_conc.py`: paging under concurrent inserts;
+`cov_funcs.py`: per-function coverage from `coverage json`). Ports are hard-coded.

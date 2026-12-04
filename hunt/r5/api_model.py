@@ -512,6 +512,7 @@ class FullMachine(Base):
         assert r.status_code == 200, r.text
         self.dirty_graph = True
         self.renamed_away.add(old)
+        self.manual_rels = {frozenset(new if x == old else x for x in rel) for rel in self.manual_rels}
         log(f"rename extracted {old} -> {new}")
 
     @rule(data=st.data())
