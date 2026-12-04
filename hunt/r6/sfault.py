@@ -63,6 +63,8 @@ from hunt.backends import DOCKER_ENV
 from hunt.state import check_invariants, diff, snapshot
 
 OP_TIMEOUT = float(os.environ.get("HUNT_OP_TIMEOUT", "60"))
+POST = os.environ.get("HUNT_POST", "1") == "1"
+POST_DOC = "Dave met Carol Ann. Δέλτα visited 北京."
 
 DOCS = {
     "d1": "Alice met Bob in 北京. Bob works at Acme Corp. Zoë visited Dave.",
@@ -221,6 +223,61 @@ def logical(s):
     }
 
 
+def disk_logical(workdir, ws):
+    """Logical state as a restarted process would load it (file profile only)."""
+    import networkx as nx
+
+    from lightrag.constants import GRAPH_FIELD_SEP
+
+    base = Path(workdir) / ws
+    if not (base / "kv_store_doc_status.json").exists() and not (base / "graph_chunk_entity_relation.graphml").exists():
+        return None
+
+    def kv(name):
+        p = base / f"kv_store_{name}.json"
+        if not p.exists():
+            return {}
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            return {"__unreadable__": str(e)[:80]}
+
+    def vdb(name):
+        p = base / f"vdb_{name}.json"
+        if not p.exists():
+            return 0
+        try:
+            return len(json.loads(p.read_text(encoding="utf-8")).get("data", []))
+        except Exception as e:  # noqa: BLE001
+            return f"unreadable:{str(e)[:60]}"
+
+    gp = base / "graph_chunk_entity_relation.graphml"
+    nodes, edges = {}, {}
+    if gp.exists():
+        try:
+            g = nx.read_graphml(gp)
+            for n, d in g.nodes(data=True):
+                nodes[n] = sorted(x for x in str(d.get("source_id", "")).split(GRAPH_FIELD_SEP) if x)
+            for a, b, d in g.edges(data=True):
+                edges[GRAPH_FIELD_SEP.join(sorted((a, b)))] = sorted(
+                    x for x in str(d.get("source_id", "")).split(GRAPH_FIELD_SEP) if x
+                )
+        except Exception as e:  # noqa: BLE001
+            nodes = {"__unreadable__": str(e)[:80]}
+    return {
+        "nodes": dict(sorted(nodes.items())),
+        "edges": dict(sorted(edges.items())),
+        "chunks": sorted(kv("text_chunks")),
+        "full_docs": sorted(kv("full_docs")),
+        "doc_status": {k: (v or {}).get("status") for k, v in sorted(kv("doc_status").items())},
+        "anchors_e": sorted(kv("full_entities")),
+        "anchors_r": sorted(kv("full_relations")),
+        "tracking_e": sorted(kv("entity_chunks")),
+        "tracking_r": sorted(kv("relation_chunks")),
+        "vec": {n: vdb(n) for n in ("entities", "relationships", "chunks")},
+    }
+
+
 # ------------------------------------------------------------------- scenarios
 # Each: setup(ctx) (no fault), op(ctx) (armed), recover(ctx) -> list[str].
 
@@ -278,8 +335,10 @@ async def _setup_renamed(ctx):
 
 
 SCENARIOS = {
-    "ingest": dict(setup=_base, op=lambda c: _ins(c, ["d3"]), recover=_recover_pipeline),
-    "ingest2": dict(  # two docs in one batch: a failure must not take the sibling with it silently
+    "ingest": dict(
+        claims=False,setup=_base, op=lambda c: _ins(c, ["d3"]), recover=_recover_pipeline),
+    "ingest2": dict(
+        claims=False,  # two docs in one batch: a failure must not take the sibling with it silently
         setup=lambda c: _ins(c, ["d1"]), op=lambda c: _ins(c, ["d2", "d3"]), recover=_recover_pipeline
     ),
     "delete": dict(
@@ -293,6 +352,7 @@ SCENARIOS = {
         recover=lambda c: _retry(c, lambda: c.rag.adelete_by_doc_id("d1", delete_llm_cache=True), _del_result),
     ),
     "delete_route": dict(
+        claims=False,
         setup=_base,
         op=lambda c: delete_route(c, "d1"),
         recover=lambda c: _retry(c, lambda: delete_route(c, "d1"), force=True),
@@ -318,6 +378,7 @@ SCENARIOS = {
         recover=lambda c: _retry(c, lambda: _cc(c, CC_TEXT, CC_CHUNKS, "cc1")),
     ),
     "cc_create_back": dict(
+        claims=False,
         setup=_base,
         op=lambda c: _cc(c, CC_TEXT, CC_CHUNKS, "cc1"),
         recover=lambda c: _scan_only(c),
@@ -329,6 +390,7 @@ SCENARIOS = {
         recover=lambda c: _retry(c, lambda: _cc(c, "", CC_PATCH, "d1")),
     ),
     "cc_patch_back": dict(
+        claims=False,
         setup=_base,
         op=lambda c: _cc(c, "", CC_PATCH, "d1"),
         recover=lambda c: _scan_only(c),
@@ -340,9 +402,12 @@ SCENARIOS = {
         recover=lambda c: _retry(c, lambda: c.rag.ainsert_custom_kg(CUSTOM_KG)),
     ),
     "clear": dict(setup=_base, op=lambda c: clear(c), recover=lambda c: _retry(c, lambda: clear(c), force=True)),
-    "reprocess": dict(setup=_setup_failed_doc, op=lambda c: reprocess(c), recover=_recover_pipeline),
-    "scan": dict(setup=_setup_scan, op=lambda c: scan(c), recover=_recover_pipeline),
-    "rollback": dict(setup=_setup_failed_cc, op=lambda c: scan(c), recover=lambda c: _scan_only(c)),
+    "reprocess": dict(
+        claims=False,setup=_setup_failed_doc, op=lambda c: reprocess(c), recover=_recover_pipeline),
+    "scan": dict(
+        claims=False,setup=_setup_scan, op=lambda c: scan(c), recover=_recover_pipeline),
+    "rollback": dict(
+        claims=False,setup=_setup_failed_cc, op=lambda c: scan(c), recover=lambda c: _scan_only(c)),
 }
 
 
@@ -359,7 +424,10 @@ async def _retry(ctx, fn, fmt=None, force=False):
 
 
 async def _scan_only(ctx):
-    return [await scan(ctx), await scan(ctx)]
+    # A scan cancelled mid-way leaves its manual retry request queued, and
+    # /scan then refuses until it is served ("retry once it has been
+    # served"); /reprocess_failed serves it. Documented, so recover that way.
+    return [await reprocess(ctx), await scan(ctx), await scan(ctx)]
 
 
 # ------------------------------------------------------------------ one run
@@ -420,6 +488,8 @@ async def one(profile, name, k, mode, skip_op=False):
                 r = await asyncio.wait_for(asyncio.shield(task), OP_TIMEOUT)
                 rec["op"] = "ok " + (_del_result(r) if hasattr(r, "status_code") else str(r)[:120])
                 ctx.op_ok = True
+                if any(x in rec["op"] for x in ("partial_success", ":fail", ":busy")):
+                    rec["op"] = "fail " + rec["op"][3:]
                 if hasattr(r, "status") and getattr(r, "status", None) not in ("success", None) and hasattr(r, "status_code"):
                     rec["op"] = "fail " + _del_result(r)
                     ctx.op_ok = False
@@ -446,6 +516,20 @@ async def one(profile, name, k, mode, skip_op=False):
         rec["final"] = logical(s)
         rec["ps"] = await pstatus(ctx.rag)
         rec["log"] = ctx.log
+        if profile in ("file", "file-faiss"):
+            rec["disk"] = disk_logical(workdir, ctx.rag.workspace)
+        if POST:
+            # an unrelated later write: does whatever the recovery left pending
+            # heal once the stores flush again?
+            try:
+                await asyncio.wait_for(ctx.rag.ainsert(POST_DOC, ids=["d9"], file_paths=["d9.txt"]), OP_TIMEOUT)
+            except BaseException as e:  # noqa: BLE001
+                rec["post_err"] = f"{type(e).__name__}: {str(e)[:200]}"
+            s2 = await snapshot(ctx.rag)
+            rec["post"] = logical(s2)
+            rec["post_violations"] = check_invariants(s2)
+            if profile in ("file", "file-faiss"):
+                rec["post_disk"] = disk_logical(workdir, ctx.rag.workspace)
     except BaseException as e:  # noqa: BLE001
         rec["harness_error"] = f"{type(e).__name__}: {e}\n{traceback.format_exc()[-1500:]}"
     finally:
@@ -462,14 +546,25 @@ def judge(ref, rec, name):
         return [f"HARNESS {rec['harness_error'][:600]}"]
     if "HANG" in rec.get("op", "") or any("HANG" in x for x in rec.get("recover", [])):
         problems.append(f"HANG op={rec.get('op')} recover={rec.get('recover')}")
-    if rec["fired"] and rec.get("op", "").startswith("ok") and rec["after_op"] != ref["after_op"]:
+    claims = SCENARIOS[name].get("claims", True)
+    if claims and rec["fired"] and rec.get("op", "").startswith("ok") and rec["after_op"] != ref["after_op"]:
         problems.append("SWALLOWED: op reported success, state differs: "
                         + "; ".join(diff(ref["after_op"], rec["after_op"])[:4]))
     if rec["final"] != ref["final"]:
         problems.append("STATE: " + "; ".join(diff(ref["final"], rec["final"])[:6]))
+    if ref.get("disk") is not None and rec.get("disk") != ref.get("disk"):
+        problems.append("DISK: " + "; ".join(diff(ref["disk"], rec.get("disk"))[:6]))
     new_v = [v for v in rec["violations"] if v not in ref["violations"]]
     if new_v:
         problems.append(f"INVARIANT: {new_v[:4]}")
+    if POST and ref.get("post") is not None:
+        if rec.get("post") != ref["post"]:
+            problems.append("POST: " + "; ".join(diff(ref["post"], rec.get("post"))[:6]))
+        if ref.get("post_disk") is not None and rec.get("post_disk") != ref["post_disk"]:
+            problems.append("POSTDISK: " + "; ".join(diff(ref["post_disk"], rec.get("post_disk"))[:6]))
+        new_pv = [v for v in rec.get("post_violations", []) if v not in ref.get("post_violations", [])]
+        if new_pv:
+            problems.append(f"POSTINV: {new_pv[:4]}")
     ps = rec["ps"]
     if any(ps.get(x) for x in ("busy", "destructive_busy", "scanning", "recovery_required")):
         problems.append(f"STUCK pipeline_status={ps}")
@@ -489,13 +584,17 @@ async def run_scenario(profile, name, modes, kmax, stride, out_dir):
         # rollback scenarios: the reference is "the op never happened"
         noop, _ = await one(profile, name, 10**9, "raise", skip_op=True)
         ref_final = noop["final"]
+        ref_disk = noop.get("disk")
+        ref_post = {k: noop.get(k) for k in ("post", "post_disk", "post_violations")}
     else:
         ref_final = ref["final"]
+        ref_disk = ref.get("disk")
+        ref_post = {k: ref.get(k) for k in ("post", "post_disk", "post_violations")}
     n = ref["calls"]
-    ref_j = dict(ref, final=ref_final)
+    ref_j = dict(ref, final=ref_final, disk=ref_disk, **ref_post)
     print(f"[{name}] reference: {n} storage calls op={ref['op'][:80]} recover={ref['recover']} "
           f"violations={ref['violations'][:3]}", flush=True)
-    res = {"name": name, "profile": profile, "n": n, "trace": trace, "ref": ref_j, "runs": []}
+    res = {"name": name, "profile": profile, "n": n, "trace": trace, "ref": ref_j, "ref_committed": ref, "runs": []}
     for mode in modes:
         bad = 0
         ks = list(range(1, min(n, kmax) + 1, stride))

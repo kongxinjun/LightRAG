@@ -471,6 +471,29 @@ async def graph_cases(p: Probe, g, label="graph"):
 
     await p.case(label, "edges_batch", edges_batch)
 
+    # round 6: get_ranked_edges_batch (main @ 5d0b15273). Contract: pairs
+    # sorted, rank == edge_degrees_batch, rank descending, total = distinct
+    # count before the cut; ties are the backend's choice, so compare sets.
+    async def ranked():
+        out = {}
+        nodes = ["Alice", "Nobody", "Alice", 'Dq"X', NFD, "Back\\S", "Carol O'Neil"]
+        full, total = await g.get_ranked_edges_batch(nodes, None)
+        out["total"] = total
+        out["n_full"] = len(full)
+        out["pairs_sorted"] = all(e[0] <= e[1] for e in full)
+        out["rank_desc"] = all(full[i][2] >= full[i + 1][2] for i in range(len(full) - 1))
+        degs = await g.edge_degrees_batch([(e[0], e[1]) for e in full]) if full else {}
+        out["rank_eq_degree"] = all(degs.get((e[0], e[1])) == e[2] for e in full)
+        out["full"] = sorted(f"{e[0][:6]}~{e[1][:6]}:{e[2]}" for e in full)
+        for lim in (0, 1, 2):
+            cut, t = await g.get_ranked_edges_batch(nodes, lim)
+            out[f"lim{lim}"] = (len(cut), t)
+        out["empty"] = await g.get_ranked_edges_batch([], 5)
+        out["missing_only"] = await g.get_ranked_edges_batch(["Nobody"], 5)
+        return out
+
+    await p.case(label, "ranked_edges_batch", ranked)
+
     async def empties():
         return {
             "nodes_batch": await g.get_nodes_batch([]),
