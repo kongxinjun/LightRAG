@@ -140,7 +140,11 @@ class SDKMachine(LightRAGMachine):
             k = "<SEP>".join(sorted((r["src_id"], r["tgt_id"])))
             if k in pre["edges"]:
                 a, b = pre["edges"][k], post["edges"][k]
-                if sorted(a["source_id"]) != sorted(b["source_id"]) or abs(a["weight"] - b["weight"]) > 1e-9:
+                # weight: max(custom, stored, evidence) -- an edit in between
+                # may have lowered the stored weight below the custom one
+                real = [c for c in b["source_id"] if c not in ("", "UNKNOWN", "manual_creation")]
+                want = max(float(r.get("weight", 1.0)), a["weight"], float(len(set(real))))
+                if sorted(a["source_id"]) != sorted(b["source_id"]) or abs(b["weight"] - want) > 1e-9:
                     errs.append(f"edge {k!r} {a['source_id']},{a['weight']} -> {b['source_id']},{b['weight']}")
         assert not errs, "repeating a custom KG insert is not idempotent:\n" + "\n".join(errs)
 

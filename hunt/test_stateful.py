@@ -134,12 +134,13 @@ class LightRAGMachine(RuleBasedStateMachine):
         cache = data.draw(st.booleans())
         self.log.append(f"delete {did} cache={cache}")
         pre = run(snapshot(self.rag)) if FILTER_C1 else None
+        owned = set((pre or {}).get("doc_status", {}).get(did, {}).get("chunks_list") or []) if pre else set()
         r = run(self.rag.adelete_by_doc_id(did, delete_llm_cache=cache))
         assert r.status == "success", (r.status, r.message)
         del self.docs[did]
         if FILTER_C1:
             post = run(snapshot(self.rag))
-            for name in self.manual.c1_victims(pre, post, f"{did}-chunk-"):
+            for name in self.manual.c1_victims(pre, post, owned or f"{did}-chunk-"):
                 self.log.append(f"  documented: manual {name} purged with {did}")
 
     @rule(data=st.data())

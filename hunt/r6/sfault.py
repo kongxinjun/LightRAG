@@ -459,8 +459,12 @@ async def teardown(ctx, profile, workdir):
     if profile not in ("file", "file-faiss"):
         from lightrag.base import StorageNameSpace
 
-        for st in vars(rag).values():
-            if isinstance(st, StorageNameSpace):
+        for attr, st in vars(rag).items():
+            # never drop the configuration store: it is container-wide
+            # (workspace "_lightrag_config"), so drop() would wipe every
+            # other workspace's records -- /documents/clear deletes only
+            # this workspace's (delete_workspace_configuration)
+            if isinstance(st, StorageNameSpace) and attr != "configuration_storage":
                 try:
                     await st.drop()
                 except Exception:

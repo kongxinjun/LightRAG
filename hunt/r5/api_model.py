@@ -128,7 +128,19 @@ class Api:
     def graph(self) -> dict:
         r = self.req("GET", "/graphs", params={"label": "*", "max_nodes": 5000, "max_depth": 6})
         assert r.status_code == 200, r.text
-        return r.json()
+        g = r.json()
+        # Node ids are opaque (Neo4j/Memgraph/PG-AGE return internal ids); the
+        # entity name is properties.entity_id (or the first label). Normalize
+        # so every backend is compared by entity name (round 6).
+        names = {}
+        for n in g.get("nodes", []):
+            props = n.get("properties") or {}
+            names[n["id"]] = props.get("entity_id") or (n.get("labels") or [n["id"]])[0]
+            n["id"] = names[n["id"]]
+        for e in g.get("edges", []):
+            e["source"] = names.get(e["source"], e["source"])
+            e["target"] = names.get(e["target"], e["target"])
+        return g
 
     def query_data(self, query: str, mode: str) -> dict:
         r = self.req("POST", "/query/data", json={"query": query, "mode": mode, "top_k": 60, "chunk_top_k": 60, "enable_rerank": False})
@@ -276,6 +288,12 @@ class Base(RuleBasedStateMachine):
             if delete_file and info["via"] in ("upload", "scan"):
                 assert not (INPUT_DIR / info["src"]).exists(), f"delete_file left {info['src']}"
         log(f"delete {ids} file={delete_file} cache={delete_cache}")
+        # Documented: a hand-made relation goes with an endpoint the purge
+        # deletes ("A kept relation still goes when the purge deletes one of
+        # its endpoints", PurgeRecoveryContract). Forget those (round 6).
+        ents, _ = self._expected()
+        keep = ents | set(self.manual_ents)
+        self.manual_rels = {r for r in self.manual_rels if set(r) <= keep}
 
     @rule()
     def clear_query_cache(self):
@@ -451,7 +469,12 @@ class Base(RuleBasedStateMachine):
         for name in list(self.manual_ents)[:3]:
             ex = self.api.req("GET", "/graph/entity/exists", params={"name": name}).json()
             assert ex.get("exists"), f"entity/exists misses manual {name}"
-            found = self.api.req("GET", "/graph/label/search", params={"q": name, "limit": 50}).json()
+            deadline = time.time() + float(os.environ.get("HUNT_EVENTUAL", "0"))
+            while True:
+                found = self.api.req("GET", "/graph/label/search", params={"q": name, "limit": 50}).json()
+                if name in found or time.time() >= deadline:
+                    break
+                time.sleep(1)
             assert name in found, f"label search misses {name}: {found[:5]}"
         if self.FULL and self.dirty_graph:
             return
@@ -482,9 +505,17 @@ class Base(RuleBasedStateMachine):
         # positive control: a live doc's text is retrievable by naive search
         if self.live:
             info = self.live[self.rng.choice(sorted(self.live))]
-            data = self.api.query_data(f"The internal reference code is {info['marker']}.", "naive")
-            chunks = (data.get("data") or {}).get("chunks") or []
-            assert any(info["marker"] in (c.get("content") or "") for c in chunks), f"live doc {info['src']} not retrievable (naive)"
+            # Atlas Search (Mongo) and similar indexes are eventually
+            # consistent: allow HUNT_EVENTUAL seconds before failing (round 6).
+            deadline = time.time() + float(os.environ.get("HUNT_EVENTUAL", "0"))
+            while True:
+                data = self.api.query_data(f"The internal reference code is {info['marker']}.", "naive")
+                chunks = (data.get("data") or {}).get("chunks") or []
+                found = any(info["marker"] in (c.get("content") or "") for c in chunks)
+                if found or time.time() >= deadline:
+                    break
+                time.sleep(1)
+            assert found, f"live doc {info['src']} not retrievable (naive)"
 
 
 class StrictMachine(Base):

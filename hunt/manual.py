@@ -87,7 +87,11 @@ class ManualLedger:
 
         def only_deleted(row):
             ids = (row or {}).get("chunk_ids") or []
-            return bool(ids) and all(c.startswith(chunk_prefix) for c in ids)
+            if isinstance(chunk_prefix, str):
+                return bool(ids) and all(c.startswith(chunk_prefix) for c in ids)
+            # round 6: the deleted document's chunk ids (custom-chunk ids
+            # carry no document prefix)
+            return bool(ids) and all(c in chunk_prefix for c in ids)
 
         for e in sorted(self.entities):
             if e in pre["nodes"] and e not in post["nodes"] and only_deleted(pre["kv"]["entity_chunks"].get(e)):

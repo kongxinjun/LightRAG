@@ -168,9 +168,30 @@ def probe_others(api: Api) -> dict:
     out["scan"] = (r.status_code, r.text[:160])
     r = raw.post("/documents/text", json={"text": "Probe doc Alice Chen hired Bob Rivera to lead Project Atlas. The internal reference code is mkprobex.", "file_source": f"probe_{time.time()}.txt"})
     out["insert"] = (r.status_code, r.text[:200])
-    r = raw.get("/health")
-    out["health"] = r.status_code
+    t0 = time.time()
+    try:
+        r = raw.get("/health")
+        out["health"] = r.status_code
+    except httpx.TimeoutException:
+        out["health"] = "TIMEOUT"
+    out["health_s"] = round(time.time() - t0, 1)
+    if out["health"] == "TIMEOUT" or out["health_s"] > 20:
+        dump_stacks(out)
     return out
+
+
+def dump_stacks(out: dict, srv: "Server | None" = None) -> None:
+    """py-spy every gunicorn process (needs --cap-add SYS_PTRACE)."""
+    pids = []
+    for p in psutil.process_iter(["pid", "cmdline"]):
+        if "gunicorn" in " ".join(p.info.get("cmdline") or []) or "lightrag" in " ".join(p.info.get("cmdline") or []):
+            pids.append(p.info["pid"])
+    path = WORK / f"stacks_{int(time.time())}.txt"
+    with open(path, "w") as fh:
+        for pid in pids:
+            r = subprocess.run(["py-spy", "dump", "--pid", str(pid)], capture_output=True, text=True, timeout=60)
+            fh.write(f"===== pid {pid}\n{r.stdout}{r.stderr}\n")
+    out["stacks"] = str(path)
 
 
 def main():
@@ -265,6 +286,26 @@ def main():
         time.sleep(3)  # gunicorn respawns the worker
         api = Api(base)
         row["others"] = probe_others(api)
+        if row["others"].get("health") == "TIMEOUT":
+            row["note"] = "HANG: /health timed out after the kill; stacks dumped"
+            with open(a.out, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+            print(json.dumps(row, ensure_ascii=False, default=str), flush=True)
+            if os.environ.get("MW_STOP_ON_HANG", "1") == "1":
+                return
+            # restart the whole service (the only way out) and check it heals
+            srv.stop(signal.SIGKILL)
+            srv.start()
+            api = Api(base)
+            try:
+                wait_settled(api, 300)
+                row["after_restart"] = "settled"
+            except AssertionError as e:
+                row["after_restart"] = str(e)[:200]
+            hangs = int(os.environ.get("MW_HANGS", "0")) + 1
+            os.environ["MW_HANGS"] = str(hangs)
+            print(json.dumps({"hang_round": rnd, "after_restart": row["after_restart"], "hangs_so_far": hangs}), flush=True)
+            continue
         # documented recovery
         ps = api.pipeline()
         row["fenced"] = bool(ps.get("recovery_required"))
