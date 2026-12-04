@@ -28,4 +28,8 @@ Example:
 ranked first for every query on NanoVectorDB; `repro_timeout_leak.py`: a failed
 document's chunk published by a sibling's flush; `kill_delete.py`: SIGKILL during
 a deletion, then re-issue it; `page_conc.py`: paging under concurrent inserts;
-`cov_funcs.py`: per-function coverage from `coverage json`). Ports are hard-coded.
+`cov_funcs.py`: per-function coverage from `coverage json`; for the C1 fix on
+`fix/embedding-reject-nonfinite`: `prop_nonfinite.py`, a hypothesis property over
+`EmbeddingFunc` (non-finite rejected, finite returned unchanged), `repro_nan_sdk.py`,
+the SDK before/after repro, `repro_nan_retry.py`, the REST flow showing that a
+retried NaN document takes its batch-mates down again). Ports are hard-coded.
