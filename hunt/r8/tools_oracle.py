@@ -441,9 +441,9 @@ async def run_migrate_kv_oracle(tmp: str) -> dict[str, Any]:
             "lightrag.tools.migrate_kv_storage",
             "--workspace",
             ws_mig,
-            "--source-kv-storage",
+            "--source-backend",
             "JsonKVStorage",
-            "--target-kv-storage",
+            "--target-backend",
             "PGKVStorage",
         ]
         r_dry = _run_cli(base_cmd, env_extra={"WORKING_DIR": wd_src})
@@ -467,27 +467,90 @@ async def run_migrate_kv_oracle(tmp: str) -> dict[str, Any]:
         if r_dup.returncode == 0:
             issues.append({"kind": "MIGRATE_KV_NONEMPTY_NOT_REFUSED", "stdout": r_dup.stdout[:400]})
 
-        # 6. Migrate graph from NetworkX -> PGTableGraphStorage so we can run full PG LightRAG
-        r_mg = _run_cli(
+        # 6. Move graph from NetworkX -> PGTableGraphStorage via export_graph + import_graph
+        exp_dir = Path(wd_src) / "_exp_graph"
+        r_eg = _run_cli(
             [
-                "lightrag.tools.migrate_graph_storage",
+                "lightrag.tools.export_graph",
+                "--graph-storage",
+                "NetworkXStorage",
                 "--workspace",
                 ws_mig,
-                "--source-graph-storage",
-                "NetworkXStorage",
-                "--target-graph-storage",
-                "PGTableGraphStorage",
-                "--apply",
+                "--format",
+                "jsonl",
+                "--output",
+                str(exp_dir),
             ],
             env_extra={"WORKING_DIR": wd_src},
         )
-        if r_mg.returncode != 0:
-            issues.append({"kind": "MIGRATE_GRAPH_FAILED", "rc": r_mg.returncode, "stderr": r_mg.stderr[:500]})
+        if r_eg.returncode != 0:
+            issues.append({"kind": "EXPORT_FOR_MIG_FAILED", "rc": r_eg.returncode, "stderr": r_eg.stderr[:500]})
+            return {"mode": "migrate-kv", "issues": issues}
+        r_ig = _run_cli(
+            [
+                "lightrag.tools.import_graph",
+                "--graph-storage",
+                "PGTableGraphStorage",
+                "--workspace",
+                ws_mig,
+                "--input",
+                str(exp_dir / "graph.jsonl"),
+            ],
+            env_extra={"WORKING_DIR": wd_mig},
+        )
+        if r_ig.returncode != 0:
+            issues.append({"kind": "IMPORT_PG_GRAPH_FAILED", "rc": r_ig.returncode, "stderr": r_ig.stderr[:500], "stdout": r_ig.stdout[:500]})
             return {"mode": "migrate-kv", "issues": issues}
 
-        # 7. Open migrated PG workspace, rebuild VDB, and compare with native PG workspace
+        # 7. Rebuild PG VDBs before opening full LightRAG (startup gate rejects empty VDBs when KV/graph populated)
+        import tiktoken
+        from lightrag import LightRAG
+        from lightrag.utils import Tokenizer
+
+        os.environ.update(DOCKER_ENV)
+
+        class _Tik:
+            def __init__(self):
+                self.e = tiktoken.encoding_for_model("gpt-4o-mini")
+
+            def encode(self, s):
+                return self.e.encode(s)
+
+            def decode(self, t):
+                return self.e.decode(t)
+
+        rag_pre = LightRAG(
+            working_dir=wd_mig,
+            workspace=ws_mig,
+            llm_model_func=FakeLLM(),
+            embedding_func=make_embedding_func(64),
+            tokenizer=Tokenizer("gpt-4o-mini", _Tik()),
+            chunk_token_size=128,
+            chunk_overlap_token_size=0,
+            entity_extract_max_gleaning=0,
+            enable_llm_cache=False,
+            vector_db_storage_cls_kwargs={"cosine_better_than_threshold": -1.0},
+            **PROFILES["pg-table"],
+        )
+        for st in (
+            rag_pre.chunk_entity_relation_graph,
+            rag_pre.text_chunks,
+            rag_pre.entities_vdb,
+            rag_pre.relationships_vdb,
+            rag_pre.chunks_vdb,
+        ):
+            await st.initialize()
+        await _rebuild_all_vdbs(rag_pre)
+        for st in (
+            rag_pre.chunk_entity_relation_graph,
+            rag_pre.text_chunks,
+            rag_pre.entities_vdb,
+            rag_pre.relationships_vdb,
+            rag_pre.chunks_vdb,
+        ):
+            await st.finalize()
+
         rag_mig = await _make_rag("pg-table", wd_mig, ws_mig, FakeLLM())
-        await _rebuild_all_vdbs(rag_mig)
 
         rag_nat = await _make_rag("pg-table", wd_nat, ws_nat, FakeLLM())
         await _build_rich_corpus(rag_nat)
